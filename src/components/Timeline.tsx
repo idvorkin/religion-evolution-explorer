@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import * as d3 from "d3";
 import type { Religion } from "../data/religions";
 import { religions } from "../data/religions";
@@ -15,13 +15,11 @@ interface VisibleNode {
   isExpanded: boolean;
 }
 
-export function Timeline({ onSelectReligion, selectedReligion, hiddenBranches }: TimelineProps) {
-  const svgRef = useRef<SVGSVGElement>(null);
-  const zoomRef = useRef<d3.ZoomBehavior<SVGSVGElement, unknown> | null>(null);
+// Root branches that are independently toggleable
+const ROOT_BRANCHES = ["judaism", "christianity", "islam"];
 
-  // Root branches that are independently toggleable
-  const ROOT_BRANCHES = ["judaism", "christianity", "islam"];
-
+/** Children by parent id, without the hidden branches. */
+function buildTree(hiddenBranches: Set<string>): Map<string, Religion[]> {
   // Filter religions based on hidden branches
   const filteredReligions = religions.filter((r) => {
     let current: Religion | undefined = r;
@@ -53,6 +51,20 @@ export function Timeline({ onSelectReligion, selectedReligion, hiddenBranches }:
     childrenMap.get(parentId)!.push(religion);
   });
 
+  return childrenMap;
+}
+
+export function Timeline({ onSelectReligion, selectedReligion, hiddenBranches }: TimelineProps) {
+  const svgRef = useRef<SVGSVGElement>(null);
+  // The branches the view was last fitted to; other redraws keep the zoom and pan
+  const fittedBranchesRef = useRef<Set<string> | null>(null);
+  // A node just expanded, to centre on once it is drawn
+  const centerOnRef = useRef<string | null>(null);
+
+  // Rebuilt only when the branches change, so the drawing effect doesn't run on
+  // every render
+  const childrenMap = useMemo(() => buildTree(hiddenBranches), [hiddenBranches]);
+
   // Track which nodes are expanded - start with root nodes expanded
   const [expandedNodes, setExpandedNodes] = useState<Set<string>>(() => {
     const initial = new Set<string>();
@@ -64,31 +76,15 @@ export function Timeline({ onSelectReligion, selectedReligion, hiddenBranches }:
     return initial;
   });
 
-  const toggleExpand = useCallback((religionId: string, nodeX?: number, nodeY?: number) => {
+  const toggleExpand = useCallback((religionId: string, isExpanded: boolean) => {
+    centerOnRef.current = isExpanded ? null : religionId;
     setExpandedNodes((prev) => {
       const next = new Set(prev);
-      const isExpanding = !next.has(religionId);
-      if (next.has(religionId)) {
+      if (isExpanded) {
         next.delete(religionId);
       } else {
         next.add(religionId);
       }
-
-      // If expanding and we have coordinates, center on the node
-      if (isExpanding && nodeX !== undefined && nodeY !== undefined && svgRef.current && zoomRef.current) {
-        const svg = d3.select(svgRef.current);
-        const width = svgRef.current.clientWidth || 800;
-        const height = 600;
-
-        // Calculate transform to center on the node
-        const scale = 1;
-        const translateX = width / 2 - nodeX * scale;
-        const translateY = height / 3 - nodeY * scale; // Put node in upper third
-
-        const newTransform = d3.zoomIdentity.translate(translateX, translateY).scale(scale);
-        svg.transition().duration(500).call(zoomRef.current.transform, newTransform);
-      }
-
       return next;
     });
   }, []);
@@ -331,8 +327,7 @@ export function Timeline({ onSelectReligion, selectedReligion, hiddenBranches }:
       .on("dblclick", (event, d) => {
         event.stopPropagation();
         if (d.hasChildren) {
-          const pos = nodePositions.get(d.religion.id);
-          toggleExpand(d.religion.id, pos?.x, pos?.y);
+          toggleExpand(d.religion.id, d.isExpanded);
         }
       });
 
@@ -344,7 +339,6 @@ export function Timeline({ onSelectReligion, selectedReligion, hiddenBranches }:
       });
 
     svg.call(zoom);
-    zoomRef.current = zoom;
 
     // Calculate initial transform to fit all content
     const scaleX = (width - 40) / contentWidth;
@@ -353,7 +347,22 @@ export function Timeline({ onSelectReligion, selectedReligion, hiddenBranches }:
     const initialTransform = d3.zoomIdentity
       .translate((width - contentWidth * initialScale) / 2, 20)
       .scale(initialScale);
-    svg.call(zoom.transform, initialTransform);
+
+    if (fittedBranchesRef.current !== hiddenBranches) {
+      fittedBranchesRef.current = hiddenBranches;
+      svg.call(zoom.transform, initialTransform);
+    } else {
+      // Same view, drawn again
+      svg.call(zoom.transform, d3.zoomTransform(svgRef.current));
+    }
+
+    const centerOn = centerOnRef.current && nodePositions.get(centerOnRef.current);
+    centerOnRef.current = null;
+    if (centerOn) {
+      // Put node in upper third
+      const centered = d3.zoomIdentity.translate(width / 2 - centerOn.x, height / 3 - centerOn.y);
+      svg.transition().duration(500).call(zoom.transform, centered);
+    }
 
     // Add UI overlay (outside zoom)
     const overlay = svg.append("g").attr("class", "ui-overlay");
@@ -451,7 +460,7 @@ export function Timeline({ onSelectReligion, selectedReligion, hiddenBranches }:
       .style("pointer-events", "none")
       .text("⟲");
 
-  }, [expandedNodes, getVisibleNodes, onSelectReligion, selectedReligion, toggleExpand, hiddenBranches, filteredReligions]);
+  }, [getVisibleNodes, onSelectReligion, selectedReligion, toggleExpand, hiddenBranches]);
 
   return (
     <svg
