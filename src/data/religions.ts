@@ -1169,23 +1169,6 @@ export const religions: Religion[] = [
   },
 ];
 
-// Helper to build the tree structure
-export function buildReligionTree(
-  religions: Religion[]
-): Map<string, Religion[]> {
-  const childrenMap = new Map<string, Religion[]>();
-
-  religions.forEach((religion) => {
-    const parentId = religion.parentId || "root";
-    if (!childrenMap.has(parentId)) {
-      childrenMap.set(parentId, []);
-    }
-    childrenMap.get(parentId)!.push(religion);
-  });
-
-  return childrenMap;
-}
-
 // Get all ancestors of a religion
 export function getAncestors(
   religionId: string,
